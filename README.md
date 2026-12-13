@@ -1,64 +1,64 @@
-# Delegação em cascata
+# Cascade delegation
 
-Uma skill para Claude Code, Antigravity e outros agentes: o agente pago divide a tarefa, modelos grátis fazem e revisam o trabalho uns dos outros, e o agente pago só confere o final com testes. A ideia é gastar o mínimo possível de tokens pagos.
+A skill for Claude Code, Antigravity and other agents: the paid agent splits the task, free models do and review each other's work, and the paid agent only checks the end result with tests. The goal is to spend as few paid tokens as possible.
 
 ```
-tarefa grande
-   └─ agente pago divide e estima o que compensa delegar
-        ├─ subtarefa 1 → modelo A faz → modelo B revisa → modelo C revisa
-        ├─ subtarefa 2 → modelo B faz → modelo C revisa → modelo A revisa
+large task
+   └─ paid agent splits it and estimates what is worth delegating
+        ├─ subtask 1 → model A does it → model B reviews → model C reviews
+        ├─ subtask 2 → model B does it → model C reviews → model A reviews
         └─ ...
-   └─ agente pago aplica e roda os testes
+   └─ paid agent applies the results and runs the tests
 ```
 
-Cada família de modelo erra de um jeito diferente, por isso o revisor é sempre outro modelo.
+Each model family makes different mistakes, so the reviewer is always a different model.
 
-## Começando
+## Getting started
 
 ```bash
 git clone https://github.com/JotaPe-40/ia-cascate-models
 cd ia-cascate-models
-python scripts/cascata.py verificar --projeto ../seu-projeto
+python scripts/cascade.py check --project ../your-project
 ```
 
-Depois, peça ao seu agente: **"use a skill delegacao-em-cascata para configurar"**. Ele lê o resultado da verificação, pergunta o que precisa e mostra o passo a passo (instalar o Ollama, baixar os modelos, criar a chave grátis da NVIDIA). Se tudo já estiver configurado, ele vai direto para a divisão das tarefas.
+Then ask your agent: **"use the cascade-delegation skill to set things up"**. It reads the check result, asks what it needs and walks you through the setup (install Ollama, download the models, create the free NVIDIA key). If everything is already set up, it goes straight to splitting the tasks.
 
-Para usar como skill, copie esta pasta para a pasta de skills do seu agente (no Claude Code, `~/.claude/skills/delegacao-em-cascata`).
+To use it as a skill, copy this folder into your agent's skills folder (in Claude Code, `~/.claude/skills/cascade-delegation`).
 
-## Comandos
+## Commands
 
-| Comando | O que faz |
+| Command | What it does |
 |---|---|
-| `verificar` | Checa memória, placa de vídeo, Ollama e chaves, vê se o projeto é de código ou texto e sugere os modelos locais |
-| `estimar` | Calcula se compensa delegar (sai com código 3 quando não compensa) |
-| `executar` | Roda as subtarefas em paralelo, em cascata, e grava o resultado em JSON |
-| `listar-modelos` | Mostra os modelos configurados, ou com `--remoto nvidia` os que o provedor oferece |
+| `check` | Inspects memory, graphics card, Ollama and API keys, tells whether the project is code or text, and suggests local models |
+| `estimate` | Works out whether delegating is worth it (exits with code 3 when it isn't) |
+| `run` | Runs the subtasks in parallel, as a cascade, and saves the results as JSON |
+| `list-models` | Shows the configured models, or with `--remote nvidia` the ones the provider offers |
 
-## Provedores
+## Suggested models
 
-| Provedor | Custo | Chave |
+| Project | Local models (largest that fits) |
+|---|---|
+| Code | Nemotron 3 Nano (4b or 30b) + Qwen2.5-Coder (1.5b to 14b) |
+| Text | Nemotron 3 Nano (4b or 30b) + Gemma 3 (1b to 12b) |
+
+## Providers
+
+| Provider | Cost | Key |
 |---|---|---|
-| Ollama (local) | grátis, usa o seu computador | nenhuma |
-| NVIDIA (build.nvidia.com) | grátis com limite | `NVIDIA_API_KEY` |
-| OpenRouter (modelos `:free`) | grátis, 20/min e 50/dia sem créditos | `OPENROUTER_API_KEY` |
+| Ollama (local) | free, uses your own computer | none |
+| NVIDIA (build.nvidia.com) | free with limits | `NVIDIA_API_KEY` |
+| OpenRouter (`:free` models) | free, 20/min and 50/day without credits | `OPENROUTER_API_KEY` |
 
-Planos grátis na nuvem podem guardar os pedidos. Para código privado, use `--so-local`.
+Free cloud tiers may store requests. For private code, use `--local-only`.
 
-## Modelos sugeridos
-
-| Projeto | Modelos locais (o maior que couber) |
-|---|---|
-| Código | Nemotron 3 Nano (4b ou 30b) + Qwen2.5-Coder (1.5b a 14b) |
-| Texto | Nemotron 3 Nano (4b ou 30b) + Gemma 3 (1b a 12b) |
-
-## Testes
+## Tests
 
 ```bash
 python -m unittest discover -s tests
 ```
 
-Só usa a biblioteca padrão do Python 3.9 ou mais novo.
+Uses only the Python 3.9+ standard library.
 
-## Licença
+## License
 
-MIT. Veja o arquivo LICENSE.
+MIT. See the LICENSE file.

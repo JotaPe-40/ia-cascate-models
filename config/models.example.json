@@ -1,0 +1,11 @@
+{
+  "_readme": "Copy to config/models.json. Use models from different families: each family makes different mistakes, and cross-review only helps when the reviewer is not similar to the author. Check model ids with: python scripts/cascade.py list-models --remote nvidia --filter nemotron",
+  "models": [
+    {"provider": "ollama", "id": "nemotron-3-nano:4b", "active": true, "note": "local, runs even on a PC with 8 GB of RAM"},
+    {"provider": "nvidia", "id": "nvidia/nemotron-3-super-120b-a12b", "active": true, "note": "NVIDIA cloud, free key at build.nvidia.com"},
+    {"provider": "nvidia", "id": "REPLACE-with-a-model-from-another-family", "active": false, "note": "e.g. a Llama, Qwen or Mistral model from NVIDIA's catalog"},
+    {"provider": "openrouter", "id": "REPLACE-with-a-model-ending-in-:free", "active": false, "note": "free: 20 requests/min and 50/day without credits"},
+    {"provider": "ollama", "id": "qwen2.5-coder:7b", "active": false, "note": "local, another family, good reviewer for code projects"},
+    {"provider": "ollama", "id": "gemma3:4b", "active": false, "note": "local, another family, good reviewer for text projects"}
+  ]
+}

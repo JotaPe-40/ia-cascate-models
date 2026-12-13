@@ -1,4 +1,4 @@
-config/modelos.json
+config/models.json
 .env
-resultado-cascata.json
+cascade-result.json
 __pycache__/

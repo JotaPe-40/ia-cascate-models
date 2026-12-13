@@ -1,39 +1,39 @@
 ---
-name: delegacao-em-cascata
-description: Divide uma tarefa grande em subtarefas e delega a modelos grátis (Nemotron da NVIDIA e outros, locais pelo Ollama ou na nuvem), que fazem e revisam o trabalho uns dos outros em cascata. O agente pago (Claude, Antigravity) só orquestra e confere no final com testes, para gastar o mínimo de tokens. Use quando o usuário pedir para delegar, economizar tokens, usar o Nemotron ou modelos grátis, ou rodar o comando inicial desta skill.
+name: cascade-delegation
+description: Splits a large task into subtasks and delegates them to free models (NVIDIA Nemotron and others, local through Ollama or in the cloud), which do and review each other's work in a cascade. The paid agent (Claude, Antigravity) only orchestrates and checks the end result with tests, to spend as few tokens as possible. Use when the user asks to delegate, save tokens, use Nemotron or free models, or run this skill's setup command.
 ---
 
-# Delegação em cascata
+# Cascade delegation
 
-Você é o orquestrador. Os modelos grátis fazem o trabalho pesado; você divide, decide o que compensa delegar e confere o resultado final.
+You are the orchestrator. The free models do the heavy work; you split the task, decide what is worth delegating and check the final result.
 
-## 1. Comando inicial (primeira vez num computador)
+## 1. Setup command (first time on a computer)
 
-1. Rode `python scripts/cascata.py verificar --projeto <pasta do projeto>` e leia o JSON. Ele detecta se o projeto é de código ou de texto; se errar, use `--tipo codigo` ou `--tipo texto`.
-2. Mostre ao usuário, em poucas linhas: memória, placa de vídeo, se o Ollama está instalado, quais chaves existem e os modelos locais recomendados (um Nemotron e um de outra família que combina com o projeto: Qwen2.5-Coder para código, Gemma 3 para texto, no maior tamanho que cabe na memória). Pergunte se ele quer seguir essa sugestão ou trocar.
-3. Pergunte antes de seguir:
-   - se ele quer usar modelos locais (nada sai do computador), na nuvem, ou os dois;
-   - se o código do projeto pode ir para provedores na nuvem (os planos grátis podem guardar ou usar os pedidos; código privado ou com segredos deve ficar só no local).
-4. Dê o passo a passo de `proximos_passos`, um passo por vez, e espere ele confirmar cada um. Nunca peça para ele colar uma chave de API no chat: ela vai numa variável de ambiente ou num arquivo `.env` que não entra no git.
-5. Monte `config/modelos.json` a partir do exemplo com os modelos escolhidos (pelo menos 2 ativos, de famílias diferentes). Confira os ids com `python scripts/cascata.py listar-modelos --remoto nvidia --filtro nemotron` e `listar-modelos`.
+1. Run `python scripts/cascade.py check --project <project folder>` and read the JSON. It detects whether the project is mostly code or text; if it gets it wrong, pass `--type code` or `--type text`.
+2. Show the user, in a few lines: memory, graphics card, whether Ollama is installed, which API keys exist, and the recommended local models (one Nemotron plus one from another family that suits the project: Qwen2.5-Coder for code, Gemma 3 for text, at the largest size that fits in memory). Ask whether they want to follow that suggestion or change it.
+3. Ask before going on:
+   - whether they want local models (nothing leaves the computer), cloud models, or both;
+   - whether the project's code may be sent to cloud providers (free tiers may store or use requests; private code or code with secrets should stay local).
+4. Walk them through `next_steps`, one step at a time, and wait for them to confirm each one. Never ask them to paste an API key into the chat: it goes in an environment variable or a `.env` file that is not committed.
+5. Create `config/models.json` from the example with the chosen models (at least 2 active, from different families). Check the ids with `python scripts/cascade.py list-models --remote nvidia --filter nemotron` and `list-models`.
 
-## 2. Usando num projeto
+## 2. Using it on a project
 
-Se `config/modelos.json` já existe e `listar-modelos` mostra pelo menos 2 modelos prontos, pule o passo 1 e comece aqui.
+If `config/models.json` already exists and `list-models` shows at least 2 ready models, skip step 1 and start here.
 
-1. **Entenda a tarefa** e quais arquivos ela precisa ler.
-2. **Divida** em subtarefas independentes, cada uma com tudo que o modelo precisa saber (ele não vê o projeto): objetivo, trechos de código relevantes, formato da resposta e critério de pronto.
-3. **Estime** cada subtarefa ou o conjunto:
-   `python scripts/cascata.py estimar --tokens-saida N --arquivo caminho [--subtarefas K]`
-   Saída 0 = compensa; saída 3 = não compensa, faça você mesmo. Regra geral: delegar compensa quando a tarefa gera muito texto ou lê arquivos grandes; em tarefas pequenas, escrever o pedido e ler a resposta custa quase o mesmo que fazer.
-4. **Delegue** o que compensa: escreva `subtarefas.json` (`[{"id": "...", "tarefa": "..."}]`) e rode
-   `python scripts/cascata.py executar subtarefas.json --rodadas 2` (use `--so-local` se o código não pode sair do computador).
-   Cada subtarefa vai para um modelo; depois outro modelo revisa, trocando de modelo a cada rodada, até alguém aprovar ou acabarem as rodadas (máximo 3; mais que isso quase não melhora).
-5. **Confira barato**: aplique os resultados e rode os testes automáticos do projeto. Leia só o que falhar. Se não houver testes, escreva os testes primeiro (pode delegar isso também) — sem conferência automática, erros parecidos podem passar por todos os revisores.
-6. Refaça só as subtarefas que falharam, mandando o erro do teste junto.
+1. **Understand the task** and which files it needs to read.
+2. **Split it** into independent subtasks, each with everything the model needs to know (it cannot see the project): goal, relevant code excerpts, answer format and definition of done.
+3. **Estimate** each subtask or the whole set:
+   `python scripts/cascade.py estimate --output-tokens N --file path [--subtasks K]`
+   Exit code 0 = worth it; exit code 3 = not worth it, do it yourself. Rule of thumb: delegating pays off when the task produces a lot of text or reads large files; for small tasks, writing the request and reading the answer costs about the same as doing it.
+4. **Delegate** what is worth it: write `subtasks.json` (`[{"id": "...", "task": "..."}]`) and run
+   `python scripts/cascade.py run subtasks.json --rounds 2` (add `--local-only` if the code must not leave the computer).
+   Each subtask goes to one model; then another model reviews it, switching model every round, until a reviewer approves or the rounds run out (at most 3; more than that barely improves the result).
+5. **Check cheaply**: apply the results and run the project's automated tests. Read only what fails. If there are no tests, write the tests first (you can delegate that too). Without automated checks, similar mistakes can slip past every reviewer.
+6. Redo only the subtasks that failed, sending the test error along.
 
-## Regras
+## Rules
 
-- Nunca mande senhas, chaves, `.env` ou dados pessoais para os modelos.
-- Respeite os limites grátis: o OpenRouter grátis aceita 20 pedidos por minuto e 50 por dia sem créditos; o script já espaça os pedidos.
-- Diga ao usuário quanto foi delegado e o que ainda precisou ser feito por você.
+- Never send passwords, keys, `.env` files or personal data to the models.
+- Respect free-tier limits: OpenRouter's free models accept 20 requests per minute and 50 per day without credits; the script already spaces out requests.
+- Tell the user how much was delegated and what you still had to do yourself.
