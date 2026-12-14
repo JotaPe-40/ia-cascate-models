@@ -1,11 +1,13 @@
 {
   "_readme": "Copy to config/models.json. Use models from different families: each family makes different mistakes, and cross-review only helps when the reviewer is not similar to the author. Check model ids with: python scripts/cascade.py list-models --remote nvidia --filter nemotron",
   "models": [
-    {"provider": "ollama", "id": "nemotron-3-nano:4b", "active": true, "note": "local, runs even on a PC with 8 GB of RAM"},
-    {"provider": "nvidia", "id": "nvidia/nemotron-3-super-120b-a12b", "active": true, "note": "NVIDIA cloud, free key at build.nvidia.com"},
-    {"provider": "nvidia", "id": "REPLACE-with-a-model-from-another-family", "active": false, "note": "e.g. a Llama, Qwen or Mistral model from NVIDIA's catalog"},
-    {"provider": "openrouter", "id": "REPLACE-with-a-model-ending-in-:free", "active": false, "note": "free: 20 requests/min and 50/day without credits"},
-    {"provider": "ollama", "id": "qwen2.5-coder:7b", "active": false, "note": "local, another family, good reviewer for code projects"},
-    {"provider": "ollama", "id": "gemma3:4b", "active": false, "note": "local, another family, good reviewer for text projects"}
+    {"provider": "ollama", "id": "nemotron-3-nano:4b", "active": true, "tier": "local", "role": "author", "note": "Local Model A (unlimited): runs even on 8 GB RAM + 4 GB VRAM (e.g. GTX 1650)"},
+    {"provider": "ollama", "id": "qwen2.5-coder:3b", "active": true, "tier": "local", "role": "local_reviewer", "note": "Local Model B (unlimited, different family): code reviewer that fits in 4 GB VRAM"},
+    {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b", "active": true, "tier": "cloud", "role": "cloud_reviewer", "note": "NVIDIA NIM free cloud: flagship final reviewer (free key at build.nvidia.com)"},
+    {"provider": "nvidia", "id": "nvidia/nemotron-3.5-lightning-30b-a3b", "active": true, "tier": "cloud", "role": "cloud_fallback", "note": "NVIDIA NIM free cloud: fast fallback when Ultra is rate-limited"},
+    {"provider": "openrouter", "id": "nvidia/nemotron-3-nano-30b-a3b:free", "active": false, "tier": "cloud", "role": "cloud_fallback", "note": "OpenRouter free backup: 20 req/min and 50/day without credits"},
+    {"provider": "ollama", "id": "qwen2.5-coder:7b", "active": false, "tier": "local", "role": "local_reviewer", "note": "Local Model B for 8+ GB VRAM / 16+ GB RAM code projects"},
+    {"provider": "ollama", "id": "gemma3:4b", "active": false, "tier": "local", "role": "local_reviewer", "note": "Local Model B for text/documentation projects"},
+    {"provider": "lmstudio", "id": "nemotron-3-nano", "active": false, "tier": "local", "role": "author", "note": "Optional LM Studio local server (http://127.0.0.1:1234/v1)"}
   ]
 }
