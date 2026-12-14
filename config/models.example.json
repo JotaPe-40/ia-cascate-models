@@ -3,8 +3,8 @@
   "models": [
     {"provider": "ollama", "id": "nemotron-3-nano:4b", "active": true, "tier": "local", "role": "author", "note": "Local Model A (unlimited): runs even on 8 GB RAM + 4 GB VRAM (e.g. GTX 1650)"},
     {"provider": "ollama", "id": "qwen2.5-coder:3b", "active": true, "tier": "local", "role": "local_reviewer", "note": "Local Model B (unlimited, different family): code reviewer that fits in 4 GB VRAM"},
-    {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b", "active": true, "tier": "cloud", "role": "cloud_reviewer", "note": "NVIDIA NIM free cloud: flagship final reviewer (free key at build.nvidia.com)"},
-    {"provider": "nvidia", "id": "nvidia/nemotron-3.5-lightning-30b-a3b", "active": true, "tier": "cloud", "role": "cloud_fallback", "note": "NVIDIA NIM free cloud: fast fallback when Ultra is rate-limited"},
+    {"provider": "nvidia", "id": "nvidia/nemotron-3-ultra-550b-a55b", "active": true, "tier": "cloud", "role": "cloud_reviewer", "max_tokens": 12288, "note": "NVIDIA NIM free cloud: flagship final reviewer (free key at build.nvidia.com)"},
+    {"provider": "nvidia", "id": "nvidia/nemotron-3.5-lightning-30b-a3b", "active": true, "tier": "cloud", "role": "cloud_fallback", "max_tokens": 12288, "note": "NVIDIA NIM free cloud: fast fallback when Ultra is rate-limited"},
     {"provider": "openrouter", "id": "nvidia/nemotron-3-nano-30b-a3b:free", "active": false, "tier": "cloud", "role": "cloud_fallback", "note": "OpenRouter free backup: 20 req/min and 50/day without credits"},
     {"provider": "ollama", "id": "qwen2.5-coder:7b", "active": false, "tier": "local", "role": "local_reviewer", "note": "Local Model B for 8+ GB VRAM / 16+ GB RAM code projects"},
     {"provider": "ollama", "id": "gemma3:4b", "active": false, "tier": "local", "role": "local_reviewer", "note": "Local Model B for text/documentation projects"},

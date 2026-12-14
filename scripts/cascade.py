@@ -304,9 +304,10 @@ def call_model(model: dict, messages: list[dict], attempts: int = 3) -> str:
         if not key:
             raise RuntimeError(f"Missing environment variable {provider['key']}")
         headers["Authorization"] = f"Bearer {key}"
+    default_max_tokens = 4096 if provider.get("local") else 12288
     body = json.dumps({"model": model["id"], "messages": messages,
                        "temperature": model.get("temperature", 0.2),
-                       "max_tokens": model.get("max_tokens", 4096)}).encode()
+                       "max_tokens": model.get("max_tokens", default_max_tokens)}).encode()
     for attempt in range(attempts):
         LIMITER.wait(model["provider"])
         request = urllib.request.Request(provider["base"] + "/chat/completions", body, headers)
