@@ -28,6 +28,9 @@ When the `ia-cascade` MCP server (`cascade_status`, `cascade_estimate`,
    - Pass `context_files` (disk paths — large files are auto-summarized to API
      signatures), optional `verify_command`, and optional `output_file` (safe
      against concurrent overwrites and raw JSON envelopes).
+   - When delegating unit tests, include **1 short existing test file** in
+     `context_files` alongside the module under test so the cascade matches the
+     exact assertion framework style (e.g. fluent gdUnit4 assertions).
 4. **Keep `max_tokens >= 256` on reasoning models** (Nemotron 3/3.5 emit
    reasoning tokens before final content).
 5. **Respect repository gates:**
