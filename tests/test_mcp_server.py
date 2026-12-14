@@ -185,6 +185,49 @@ class TestTieredCascade(unittest.TestCase):
         self.assertEqual(final_status["status"], "done")
         self.assertEqual(final_status["result"]["subtasks"]["main"]["result"], "FINAL_ASYNC_CODE")
 
+    def test_cloud_delimiter_format_parses_unescaped_code_cleanly(self) -> None:
+        cloud_raw = (
+            "===SUMMARY===\n"
+            "- Fixed return typing\n"
+            "- Handled null preset\n"
+            "===RESULT===\n"
+            'class_name DifficultyResolver\n\nstatic func label() -> String:\n\treturn "Hard \\"Mode\\""\n'
+        )
+        summary, result = cascade._parse_cloud_json(cloud_raw, "fallback")
+        self.assertIn("Fixed return typing", summary)
+        self.assertIn('class_name DifficultyResolver', result)
+        self.assertIn('return "Hard \\"Mode\\""', result)
+
+    def test_stage2_prose_regression_is_rejected_keeping_stage1_code(self) -> None:
+        stage1_code = (
+            "class_name DifficultyResolver\n"
+            "extends RefCounted\n\n"
+            "static func resolve(preset: String, overrides: Dictionary) -> Dictionary:\n"
+            "\tvar out := {\"preset\": preset}\n"
+            "\tfor k in overrides.keys():\n"
+            "\t\tout[k] = overrides[k]\n"
+            "\treturn out\n"
+        )
+        stage2_prose = "The CameraConfig file looks fine. You should check zoom bounds in CameraConfig."
+
+        def fake_call(model, messages):
+            if model["id"] == LOCAL_A["id"]:
+                return stage1_code
+            if model["id"] == LOCAL_B["id"]:
+                return stage2_prose
+            return f"===SUMMARY===\n- Kept Stage 1 code\n===RESULT===\n{stage1_code}"
+
+        res = cascade.tiered_cascade_batch(
+            [{"id": "r1", "task": "Implement DifficultyResolver"}],
+            [LOCAL_A, LOCAL_B, CLOUD_1],
+            call=fake_call,
+        )
+        hist = res["subtasks"]["r1"]["history"]
+        stage2_entry = next(h for h in hist if h["stage"] == "stage2_local_b")
+        self.assertTrue(stage2_entry["rejected_regression"])
+        self.assertFalse(stage2_entry["changed"])
+        self.assertIn("class_name DifficultyResolver", res["subtasks"]["r1"]["result"])
+
 
 if __name__ == "__main__":
     unittest.main()
