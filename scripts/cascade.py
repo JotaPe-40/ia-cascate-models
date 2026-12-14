@@ -331,8 +331,10 @@ DO_PROMPT = ("You are an executor. Complete the task below in full and reply wit
              "result only, no explanations.\n\nTASK:\n{task}")
 REVIEW_PROMPT = ("You are a strict reviewer. Another model completed the task below. Look for "
                  "mistakes, missing parts and quality problems.\n"
-                 "If it is correct and complete, reply with exactly: APPROVED\n"
-                 "Otherwise, reply with the full corrected version only.\n\n"
+                 "Review ONLY the CURRENT RESULT for the TASK. Never rewrite, fix, or summarize "
+                 "READ-ONLY REFERENCE files.\n"
+                 "If CURRENT RESULT is correct and complete, reply with exactly: APPROVED\n"
+                 "Otherwise, reply with the full corrected code/output ONLY (no prose explanations).\n\n"
                  "TASK:\n{task}\n\nCURRENT RESULT:\n{result}")
 
 
@@ -361,11 +363,13 @@ def cascade(task: str, models: list[dict], start: int, rounds: int, call=call_mo
 
 FINAL_CLOUD_PROMPT = (
     "You are the final senior reviewer in a 3-stage cascade. Two local models have already "
-    "implemented and cross-reviewed the task below. Fix any remaining subtle bugs, edge cases, "
-    "or architectural issues.\n"
-    "Reply with ONLY a JSON object containing two keys:\n"
-    '  "summary": a concise 3-6 bullet summary of what was built and verified,\n'
-    '  "result": the complete, ready-to-use final code or output.\n\n'
+    "implemented and cross-reviewed the task below. Fix any remaining subtle bugs, API/typing "
+    "mismatches, edge cases, or architectural issues.\n"
+    "Use ONLY the exact delimiters below (do NOT wrap in JSON, do NOT add markdown fences around the result):\n"
+    "===SUMMARY===\n"
+    "- 3 to 6 concise bullets of what was built and fixed\n"
+    "===RESULT===\n"
+    "<complete, ready-to-use final code or output only>\n\n"
     "TASK:\n{task}\n\nLOCAL-REVIEWED RESULT:\n{result}"
 )
 
@@ -423,7 +427,7 @@ def read_context_files(
             text = extract_api_signatures(text, p.suffix, max_chars=min(3500, remaining))
         elif len(text) > remaining:
             text = text[:remaining] + "\n... [truncated]"
-        chunks.append(f"--- FILE: {raw_path} ---\n{text}")
+        chunks.append(f"--- READ-ONLY REFERENCE (DO NOT EDIT OR REWRITE): {raw_path} ---\n{text}")
         remaining -= len(text)
     return "\n\n".join(chunks)
 
@@ -495,7 +499,44 @@ def _split_tier_models(models: list[dict]) -> tuple[list[dict], list[dict]]:
     return local_models, cloud_models
 
 
+_CODE_MARKERS = ("func ", "static func ", "class_name ", "extends ", "def ", "class ", "function ", "export ", "import ", "return ")
+
+
+def _looks_like_code(text: str) -> bool:
+    return any(marker in text for marker in _CODE_MARKERS)
+
+
+def _is_stage2_regression(previous_result: str, candidate_result: str) -> bool:
+    """Reject Stage 2 rewrites that collapse working code into short prose or off-topic notes."""
+    prev = previous_result.strip()
+    cand = candidate_result.strip()
+    if not cand:
+        return True
+    if len(prev) >= 200 and _looks_like_code(prev):
+        if not _looks_like_code(cand):
+            return True
+        if len(cand) < int(len(prev) * 0.35):
+            return True
+    return False
+
+
 def _parse_cloud_json(raw: str, fallback_result: str) -> tuple[str, str]:
+    """Parse Stage 3 cloud output: prefers ===SUMMARY=== / ===RESULT=== delimiters, falls back to JSON."""
+    raw_text = raw.strip()
+    upper = raw_text.upper()
+    res_tag = "===RESULT==="
+    sum_tag = "===SUMMARY==="
+    res_idx = upper.find(res_tag)
+    if res_idx != -1:
+        sum_idx = upper.find(sum_tag)
+        if sum_idx != -1 and sum_idx < res_idx:
+            summary_part = raw_text[sum_idx + len(sum_tag) : res_idx].strip()
+        else:
+            summary_part = "Reviewed and refined by final cloud stage."
+        result_part = strip_code_fences(raw_text[res_idx + len(res_tag) :].strip())
+        if result_part.strip():
+            return summary_part, result_part
+
     text = strip_code_fences(raw).strip()
     candidates = [text]
     first_brace = text.find("{")
@@ -583,13 +624,19 @@ def tiered_cascade_batch(
             try:
                 ans = call(local_reviewer, [{"role": "user", "content": REVIEW_PROMPT.format(task=item["task"], result=item["result"])}])
                 approved = ans.strip().upper().startswith("APPROVED")
+                rejected_regression = False
                 if not approved and ans.strip():
-                    item["result"] = strip_code_fences(ans)
+                    cleaned = strip_code_fences(ans)
+                    if _is_stage2_regression(item["result"], cleaned):
+                        rejected_regression = True
+                    else:
+                        item["result"] = cleaned
                 item["history"].append({
                     "stage": "stage2_local_b",
                     "model": local_reviewer["id"],
                     "provider": local_reviewer["provider"],
-                    "changed": not approved,
+                    "changed": (not approved) and (not rejected_regression),
+                    "rejected_regression": rejected_regression,
                 })
             except Exception as exc:
                 item["history"].append({"stage": "stage2_local_b", "model": local_reviewer["id"], "error": str(exc)})

@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cascade  # noqa: E402
 
 SERVER_NAME = "ia-cascade"
-SERVER_VERSION = "2.1.0"
+SERVER_VERSION = "2.2.0"
 
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
