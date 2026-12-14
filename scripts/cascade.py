@@ -31,10 +31,28 @@ DEFAULT_CONFIG = ROOT / "config" / "models.json"
 EXAMPLE_CONFIG = ROOT / "config" / "models.example.json"
 
 PROVIDERS = {
-    "ollama": {"base": "http://localhost:11434/v1", "key": None, "per_minute": 0},
-    "nvidia": {"base": "https://integrate.api.nvidia.com/v1", "key": "NVIDIA_API_KEY", "per_minute": 40},
-    "openrouter": {"base": "https://openrouter.ai/api/v1", "key": "OPENROUTER_API_KEY", "per_minute": 20},
+    "ollama": {"base": "http://127.0.0.1:11434/v1", "key": None, "per_minute": 0, "local": True},
+    "lmstudio": {"base": "http://127.0.0.1:1234/v1", "key": None, "per_minute": 0, "local": True},
+    "nvidia": {"base": "https://integrate.api.nvidia.com/v1", "key": "NVIDIA_API_KEY", "per_minute": 40, "local": False},
+    "openrouter": {"base": "https://openrouter.ai/api/v1", "key": "OPENROUTER_API_KEY", "per_minute": 20, "local": False},
 }
+
+COOLDOWNS: dict[str, float] = {}
+COOLDOWNS_LOCK = threading.Lock()
+
+
+def is_in_cooldown(provider: str) -> tuple[bool, int]:
+    with COOLDOWNS_LOCK:
+        until = COOLDOWNS.get(provider, 0.0)
+    remaining = int(until - time.time())
+    if remaining > 0:
+        return True, remaining
+    return False, 0
+
+
+def set_cooldown(provider: str, seconds: int) -> None:
+    with COOLDOWNS_LOCK:
+        COOLDOWNS[provider] = time.time() + seconds
 
 # ---------------------------------------------------------------- hardware
 
@@ -87,7 +105,7 @@ def recommend_nemotron(ram_gb: float, vram_gb: float, apple_silicon: bool) -> st
     memory = usable_memory(ram_gb, vram_gb, apple_silicon)
     if memory >= 24:
         return "nemotron-3-nano:30b"
-    if memory >= 6:
+    if memory >= 3.5:
         return "nemotron-3-nano:4b"
     return None
 
@@ -141,10 +159,36 @@ def recommend_models(ram_gb: float, vram_gb: float, apple_silicon: bool, kind: s
 
 def _ollama_running() -> bool:
     try:
-        with urllib.request.urlopen("http://localhost:11434/api/tags", timeout=2):
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2):
             return True
     except Exception:
         return False
+
+
+def _ollama_models() -> list[str]:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as resp:
+            data = json.load(resp)
+            return [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+    except Exception:
+        return []
+
+
+def _lmstudio_running() -> bool:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:1234/v1/models", timeout=2):
+            return True
+    except Exception:
+        return False
+
+
+def _lmstudio_models() -> list[str]:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:1234/v1/models", timeout=3) as resp:
+            data = json.load(resp)
+            return [m.get("id", "") for m in data.get("data", []) if m.get("id")]
+    except Exception:
+        return []
 
 
 def check(args) -> int:
@@ -270,6 +314,10 @@ def call_model(model: dict, messages: list[dict], attempts: int = 3) -> str:
                 data = json.load(resp)
             return data["choices"][0]["message"]["content"] or ""
         except urllib.error.HTTPError as e:
+            if e.code == 429:
+                set_cooldown(model["provider"], 60)
+            elif e.code in (402, 403):
+                set_cooldown(model["provider"], 300)
             if e.code in (429, 500, 502, 503) and attempt < attempts - 1:
                 time.sleep(5 * (attempt + 1))
                 continue
@@ -308,6 +356,211 @@ def cascade(task: str, models: list[dict], start: int, rounds: int, call=call_mo
         result = answer
         history.append({"step": "review", "model": reviewer["id"], "changed": True})
     return {"result": result, "approved_by_last_reviewer": approved, "history": history}
+
+
+FINAL_CLOUD_PROMPT = (
+    "You are the final senior reviewer in a 3-stage cascade. Two local models have already "
+    "implemented and cross-reviewed the task below. Fix any remaining subtle bugs, edge cases, "
+    "or architectural issues.\n"
+    "Reply with ONLY a JSON object containing two keys:\n"
+    '  "summary": a concise 3-6 bullet summary of what was built and verified,\n'
+    '  "result": the complete, ready-to-use final code or output.\n\n'
+    "TASK:\n{task}\n\nLOCAL-REVIEWED RESULT:\n{result}"
+)
+
+
+def read_context_files(paths: list[str] | None, max_chars: int = 24000) -> str:
+    """Read local context files directly on disk so the paid orchestrator never pastes them."""
+    if not paths:
+        return ""
+    chunks: list[str] = []
+    remaining = max_chars
+    for raw_path in paths:
+        if remaining <= 0:
+            break
+        p = Path(raw_path)
+        if not p.is_file():
+            chunks.append(f"--- FILE: {raw_path} (not found) ---")
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if len(text) > remaining:
+            text = text[:remaining] + "\n... [truncated]"
+        chunks.append(f"--- FILE: {raw_path} ---\n{text}")
+        remaining -= len(text)
+    return "\n\n".join(chunks)
+
+
+def _split_tier_models(models: list[dict]) -> tuple[list[dict], list[dict]]:
+    local_models: list[dict] = []
+    cloud_models: list[dict] = []
+    for m in models:
+        is_local = m.get("tier") == "local" or PROVIDERS.get(m["provider"], {}).get("local", False)
+        if is_local:
+            local_models.append(m)
+        else:
+            cloud_models.append(m)
+    return local_models, cloud_models
+
+
+def _parse_cloud_json(raw: str, fallback_result: str) -> tuple[str, str]:
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
+            text = "\n".join(lines[1:-1]).strip()
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict) and "result" in obj:
+            return str(obj.get("summary", "")).strip(), str(obj["result"])
+    except Exception:
+        pass
+    return "Reviewed and refined by final cloud stage.", text or fallback_result
+
+
+def tiered_cascade_batch(
+    subtasks: list[dict],
+    models: list[dict],
+    context_files: list[str] | None = None,
+    verify_command: str | None = None,
+    local_only: bool = False,
+    call=None,
+) -> dict:
+    """Three-stage cascade optimized for VRAM and orchestrator token savings:
+
+    Stage 1 (Local Model A, unlimited): executes ALL subtasks first (zero VRAM ping-pong).
+    Stage 2 (Local Model B, unlimited, different family): single VRAM swap, reviews ALL subtasks.
+    Stage 2.5 (optional verify_command): deterministic check; failures loop back to Local A.
+    Stage 3 (Free Cloud Limited): final senior review + concise summary, with graceful fallback.
+    """
+    call = call or call_model
+    local_models, cloud_models = _split_tier_models(models)
+    if not local_models and not cloud_models:
+        raise ValueError("No active models configured.")
+
+    shared_ctx = read_context_files(context_files)
+    author_model = local_models[0] if local_models else cloud_models[0]
+    local_reviewer = local_models[1] if len(local_models) >= 2 else None
+    cloud_reviewers = [] if local_only else cloud_models
+
+    items: list[dict] = []
+    for idx, st in enumerate(subtasks):
+        st_ctx = read_context_files(st.get("context_files"))
+        combined_ctx = "\n\n".join(c for c in (shared_ctx, st_ctx) if c)
+        full_task = f"{st['task']}\n\nCONTEXT FILES:\n{combined_ctx}" if combined_ctx else st["task"]
+        items.append({
+            "id": str(st.get("id", f"subtask_{idx + 1}")),
+            "task": full_task,
+            "result": "",
+            "summary": "",
+            "history": [],
+            "error": None,
+        })
+
+    # Stage 1: run ALL subtasks on Local Model A before swapping VRAM
+    for item in items:
+        try:
+            item["result"] = call(author_model, [{"role": "user", "content": DO_PROMPT.format(task=item["task"])}])
+            item["history"].append({"stage": "stage1_local_a", "model": author_model["id"], "provider": author_model["provider"]})
+        except Exception as exc:
+            item["error"] = f"Stage 1 failed: {exc}"
+
+    # Stage 2: single VRAM swap -> Local Model B reviews ALL subtasks
+    if local_reviewer:
+        for item in items:
+            if item["error"]:
+                continue
+            try:
+                ans = call(local_reviewer, [{"role": "user", "content": REVIEW_PROMPT.format(task=item["task"], result=item["result"])}])
+                approved = ans.strip().upper().startswith("APPROVED")
+                if not approved and ans.strip():
+                    item["result"] = ans
+                item["history"].append({
+                    "stage": "stage2_local_b",
+                    "model": local_reviewer["id"],
+                    "provider": local_reviewer["provider"],
+                    "changed": not approved,
+                })
+            except Exception as exc:
+                item["history"].append({"stage": "stage2_local_b", "model": local_reviewer["id"], "error": str(exc)})
+
+    # Stage 2.5: optional deterministic verification before spending cloud quota
+    verify_status = None
+    if verify_command:
+        proc = subprocess.run(verify_command, shell=True, capture_output=True, text=True, timeout=120)
+        verify_status = {
+            "command": verify_command,
+            "returncode": proc.returncode,
+            "output": (proc.stdout + "\n" + proc.stderr).strip()[-1000:],
+        }
+        if proc.returncode != 0:
+            for item in items:
+                if item["error"]:
+                    continue
+                fix_prompt = (
+                    f"{item['task']}\n\nPREVIOUS RESULT:\n{item['result']}\n\n"
+                    f"VERIFICATION COMMAND FAILED ({verify_command}):\n{verify_status['output']}\n\n"
+                    "Return the complete corrected result only."
+                )
+                try:
+                    item["result"] = call(author_model, [{"role": "user", "content": fix_prompt}])
+                    item["history"].append({"stage": "stage2_5_verify_fix", "model": author_model["id"]})
+                except Exception as exc:
+                    item["history"].append({"stage": "stage2_5_verify_fix", "error": str(exc)})
+
+    # Stage 3: Free Cloud Limited final review (with automatic fallback to Local B output)
+    if cloud_reviewers:
+        for item in items:
+            if item["error"]:
+                continue
+            reviewed = False
+            for cm in cloud_reviewers:
+                in_cd, cd_rem = is_in_cooldown(cm["provider"])
+                if in_cd:
+                    item["history"].append({"stage": "stage3_cloud", "model": cm["id"], "skipped": f"cooldown {cd_rem}s"})
+                    continue
+                try:
+                    raw_cloud = call(cm, [{"role": "user", "content": FINAL_CLOUD_PROMPT.format(task=item["task"], result=item["result"])}])
+                    summary, final_res = _parse_cloud_json(raw_cloud, item["result"])
+                    item["summary"] = summary
+                    item["result"] = final_res
+                    item["history"].append({"stage": "stage3_cloud", "model": cm["id"], "provider": cm["provider"]})
+                    reviewed = True
+                    break
+                except Exception as exc:
+                    item["history"].append({"stage": "stage3_cloud", "model": cm["id"], "error": str(exc)})
+            if not reviewed and not item["summary"]:
+                item["summary"] = "Completed by local cascade (cloud stage skipped or unavailable)."
+    else:
+        for item in items:
+            if not item["error"] and not item["summary"]:
+                item["summary"] = "Completed by unlimited local cascade (Model A -> Model B)."
+
+    return {
+        "stages": {
+            "local_a": author_model["id"],
+            "local_b": local_reviewer["id"] if local_reviewer else None,
+            "cloud_reviewers": [m["id"] for m in cloud_reviewers],
+        },
+        "verify": verify_status,
+        "subtasks": {item["id"]: {k: item[k] for k in ("summary", "result", "history", "error")} for item in items},
+    }
+
+
+def run_tiered(args) -> int:
+    cfg = load_config(Path(args.config) if args.config else None)
+    models = [m for m in cfg["models"] if m.get("active", True)]
+    subtasks = json.loads(Path(args.subtasks).read_text(encoding="utf-8"))
+    res = tiered_cascade_batch(
+        subtasks=subtasks,
+        models=models,
+        context_files=args.context_file or [],
+        verify_command=args.verify_cmd,
+        local_only=args.local_only,
+    )
+    Path(args.output).write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
+    errors = sum(1 for v in res["subtasks"].values() if v.get("error"))
+    print(f"Tiered cascade done: {len(res['subtasks']) - errors} ok, {errors} errors. Output: {args.output}")
+    return 1 if errors else 0
 
 
 def run(args) -> int:
@@ -386,6 +639,15 @@ def main(argv=None) -> int:
     r.add_argument("--local-only", action="store_true", help="use Ollama models only (nothing leaves the computer)")
     r.add_argument("--config")
     r.set_defaults(func=run)
+
+    t = sub.add_parser("tiered", help="run 3-stage tiered cascade (Local A -> Local B -> Cloud Final Review)")
+    t.add_argument("subtasks", help='JSON file: [{"id": "...", "task": "..."}]')
+    t.add_argument("--output", default="tiered-result.json")
+    t.add_argument("--context-file", action="append", help="file read directly from disk into cascade context")
+    t.add_argument("--verify-cmd", help="optional shell check run before cloud stage")
+    t.add_argument("--local-only", action="store_true", help="skip cloud stage")
+    t.add_argument("--config")
+    t.set_defaults(func=run_tiered)
 
     m = sub.add_parser("list-models", help="show configured or available models")
     m.add_argument("--config")
