@@ -17,6 +17,7 @@ import concurrent.futures as cf
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -369,8 +370,43 @@ FINAL_CLOUD_PROMPT = (
 )
 
 
-def read_context_files(paths: list[str] | None, max_chars: int = 24000) -> str:
-    """Read local context files directly on disk so the paid orchestrator never pastes them."""
+_SIG_PATTERNS = {
+    ".gd": re.compile(r"^\s*(class_name|extends|signal|enum|const|@export|static\s+func|func)\b"),
+    ".py": re.compile(r"^\s*(class|def|async\s+def)\b"),
+    ".ts": re.compile(r"^\s*(export\s+)?(class|interface|type|enum|async\s+function|function)\b"),
+    ".tsx": re.compile(r"^\s*(export\s+)?(class|interface|type|enum|async\s+function|function)\b"),
+    ".js": re.compile(r"^\s*(export\s+)?(class|async\s+function|function)\b"),
+    ".jsx": re.compile(r"^\s*(export\s+)?(class|async\s+function|function)\b"),
+    ".cs": re.compile(r"^\s*(public|internal|protected)\s+(static\s+|async\s+|virtual\s+|override\s+)?(class|interface|struct|enum|\w[\w<>,\s]*\s+\w+\s*\()"),
+}
+
+
+def extract_api_signatures(text: str, suffix: str, max_chars: int = 3500) -> str:
+    """Extract declarations/signatures from large source files to prevent API hallucinations."""
+    pattern = _SIG_PATTERNS.get(suffix.lower())
+    if not pattern:
+        return text[:max_chars] + "\n... [truncated]"
+
+    sig_lines: list[str] = []
+    for idx, line in enumerate(text.splitlines(), start=1):
+        if pattern.match(line):
+            sig_lines.append(f"L{idx}: {line.rstrip()}")
+    if not sig_lines:
+        return text[:max_chars] + "\n... [truncated]"
+
+    header = f"[API SIGNATURES ONLY — {len(sig_lines)} declarations extracted from large file]\n"
+    body = "\n".join(sig_lines)
+    if len(body) > max_chars:
+        body = body[:max_chars] + "\n... [signatures truncated]"
+    return header + body
+
+
+def read_context_files(
+    paths: list[str] | None,
+    max_chars: int = 12000,
+    per_file_full_limit: int = 4000,
+) -> str:
+    """Read local context files directly on disk; auto-summarize large files to API signatures."""
     if not paths:
         return ""
     chunks: list[str] = []
@@ -383,11 +419,68 @@ def read_context_files(paths: list[str] | None, max_chars: int = 24000) -> str:
             chunks.append(f"--- FILE: {raw_path} (not found) ---")
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
-        if len(text) > remaining:
+        if len(text) > per_file_full_limit:
+            text = extract_api_signatures(text, p.suffix, max_chars=min(3500, remaining))
+        elif len(text) > remaining:
             text = text[:remaining] + "\n... [truncated]"
         chunks.append(f"--- FILE: {raw_path} ---\n{text}")
         remaining -= len(text)
     return "\n\n".join(chunks)
+
+
+def strip_code_fences(text: str) -> str:
+    """Strip a single outer markdown code fence (```lang ... ```) if present."""
+    s = text.strip()
+    if s.startswith("```"):
+        lines = s.splitlines()
+        if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+            return "\n".join(lines[1:-1]).strip() + "\n"
+    return text
+
+
+def is_suspicious_json_envelope(text: str, target_path: str | Path) -> bool:
+    """Return True if writing a cascade JSON envelope into a non-JSON source file."""
+    if Path(target_path).suffix.lower() == ".json":
+        return False
+    stripped = text.lstrip()
+    if not stripped.startswith("{"):
+        return False
+    return '"result"' in stripped and ('"summary"' in stripped or '"history"' in stripped)
+
+
+def snapshot_file_state(path: str | Path) -> tuple[bool, int]:
+    p = Path(path)
+    if not p.exists():
+        return False, 0
+    return True, p.stat().st_mtime_ns
+
+
+def safe_write_output(
+    output_file: str | Path,
+    content: str,
+    initial_state: tuple[bool, int],
+) -> dict:
+    """Write output_file safely without overwriting files modified concurrently or writing JSON envelopes."""
+    out_path = Path(output_file)
+    clean_content = strip_code_fences(content)
+
+    if is_suspicious_json_envelope(clean_content, out_path):
+        return {
+            "written": False,
+            "error": "Refused to write raw JSON envelope into non-JSON source file.",
+        }
+
+    existed_before, mtime_before = initial_state
+    exists_now, mtime_now = snapshot_file_state(out_path)
+    if (not existed_before and exists_now) or (existed_before and (not exists_now or mtime_now != mtime_before)):
+        return {
+            "written": False,
+            "conflict": f"Target file {out_path} was created or modified while cascade was running; skipped overwrite.",
+        }
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(clean_content, encoding="utf-8")
+    return {"written": True, "written_to": str(out_path)}
 
 
 def _split_tier_models(models: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -403,18 +496,30 @@ def _split_tier_models(models: list[dict]) -> tuple[list[dict], list[dict]]:
 
 
 def _parse_cloud_json(raw: str, fallback_result: str) -> tuple[str, str]:
-    text = raw.strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
-            text = "\n".join(lines[1:-1]).strip()
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict) and "result" in obj:
-            return str(obj.get("summary", "")).strip(), str(obj["result"])
-    except Exception:
-        pass
-    return "Reviewed and refined by final cloud stage.", text or fallback_result
+    text = strip_code_fences(raw).strip()
+    candidates = [text]
+    first_brace = text.find("{")
+    last_brace = text.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        candidates.append(text[first_brace : last_brace + 1])
+
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict) and "result" in obj:
+                summary_val = obj.get("summary", "")
+                if isinstance(summary_val, list):
+                    summary_str = "; ".join(str(x) for x in summary_val)
+                else:
+                    summary_str = str(summary_val).strip()
+                return summary_str, strip_code_fences(str(obj["result"]))
+        except Exception:
+            continue
+
+    # If the cloud output looks like a broken JSON envelope, never return raw JSON — keep clean local result
+    if text.lstrip().startswith("{") and '"result"' in text:
+        return "Cloud returned malformed JSON envelope; kept clean local-reviewed result.", strip_code_fences(fallback_result)
+    return "Reviewed and refined by final cloud stage.", strip_code_fences(text or fallback_result)
 
 
 def tiered_cascade_batch(
@@ -424,6 +529,7 @@ def tiered_cascade_batch(
     verify_command: str | None = None,
     local_only: bool = False,
     call=None,
+    on_stage=None,
 ) -> dict:
     """Three-stage cascade optimized for VRAM and orchestrator token savings:
 
@@ -433,6 +539,7 @@ def tiered_cascade_batch(
     Stage 3 (Free Cloud Limited): final senior review + concise summary, with graceful fallback.
     """
     call = call or call_model
+    notify = on_stage or (lambda _stage: None)
     local_models, cloud_models = _split_tier_models(models)
     if not local_models and not cloud_models:
         raise ValueError("No active models configured.")
@@ -457,15 +564,19 @@ def tiered_cascade_batch(
         })
 
     # Stage 1: run ALL subtasks on Local Model A before swapping VRAM
+    notify(f"stage1_local_a:{author_model['id']}")
     for item in items:
         try:
-            item["result"] = call(author_model, [{"role": "user", "content": DO_PROMPT.format(task=item["task"])}])
+            item["result"] = strip_code_fences(
+                call(author_model, [{"role": "user", "content": DO_PROMPT.format(task=item["task"])}])
+            )
             item["history"].append({"stage": "stage1_local_a", "model": author_model["id"], "provider": author_model["provider"]})
         except Exception as exc:
             item["error"] = f"Stage 1 failed: {exc}"
 
     # Stage 2: single VRAM swap -> Local Model B reviews ALL subtasks
     if local_reviewer:
+        notify(f"stage2_local_b:{local_reviewer['id']}")
         for item in items:
             if item["error"]:
                 continue
@@ -473,7 +584,7 @@ def tiered_cascade_batch(
                 ans = call(local_reviewer, [{"role": "user", "content": REVIEW_PROMPT.format(task=item["task"], result=item["result"])}])
                 approved = ans.strip().upper().startswith("APPROVED")
                 if not approved and ans.strip():
-                    item["result"] = ans
+                    item["result"] = strip_code_fences(ans)
                 item["history"].append({
                     "stage": "stage2_local_b",
                     "model": local_reviewer["id"],
@@ -486,6 +597,7 @@ def tiered_cascade_batch(
     # Stage 2.5: optional deterministic verification before spending cloud quota
     verify_status = None
     if verify_command:
+        notify("stage2_5_verify")
         proc = subprocess.run(verify_command, shell=True, capture_output=True, text=True, timeout=120)
         verify_status = {
             "command": verify_command,
@@ -502,13 +614,14 @@ def tiered_cascade_batch(
                     "Return the complete corrected result only."
                 )
                 try:
-                    item["result"] = call(author_model, [{"role": "user", "content": fix_prompt}])
+                    item["result"] = strip_code_fences(call(author_model, [{"role": "user", "content": fix_prompt}]))
                     item["history"].append({"stage": "stage2_5_verify_fix", "model": author_model["id"]})
                 except Exception as exc:
                     item["history"].append({"stage": "stage2_5_verify_fix", "error": str(exc)})
 
     # Stage 3: Free Cloud Limited final review (with automatic fallback to Local B output)
     if cloud_reviewers:
+        notify(f"stage3_cloud:{cloud_reviewers[0]['id']}")
         for item in items:
             if item["error"]:
                 continue
@@ -535,6 +648,7 @@ def tiered_cascade_batch(
             if not item["error"] and not item["summary"]:
                 item["summary"] = "Completed by unlimited local cascade (Model A -> Model B)."
 
+    notify("done")
     return {
         "stages": {
             "local_a": author_model["id"],
