@@ -114,7 +114,76 @@ class TestTieredCascade(unittest.TestCase):
         lines = [json.loads(line) for line in out.strip().splitlines()]
         self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "ia-cascade")
         names = [t["name"] for t in lines[1]["result"]["tools"]]
-        self.assertEqual(names, ["cascade_status", "cascade_estimate", "cascade_run", "cascade_single", "cascade_verify_loop"])
+        self.assertEqual(
+            names,
+            [
+                "cascade_status",
+                "cascade_estimate",
+                "cascade_run",
+                "cascade_start",
+                "cascade_job_status",
+                "cascade_single",
+                "cascade_verify_loop",
+            ],
+        )
+
+    def test_large_gdscript_context_file_extracts_api_signatures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            big_gd = Path(tmp) / "game_shell.gd"
+            filler = "\tvar x := 1\n" * 400
+            big_gd.write_text(
+                "class_name GameShell\nextends Node2D\nsignal floor_loaded(id: String)\n"
+                "func boot_shell() -> void:\n" + filler + "func get_camera() -> Camera2D:\n\treturn null\n",
+                encoding="utf-8",
+            )
+            ctx = cascade.read_context_files([str(big_gd)], per_file_full_limit=500)
+            self.assertIn("API SIGNATURES ONLY", ctx)
+            self.assertIn("class_name GameShell", ctx)
+            self.assertIn("func get_camera() -> Camera2D:", ctx)
+
+    def test_malformed_cloud_json_envelope_never_leaks_into_result(self) -> None:
+        broken_json = '{"summary": "fixed", "result": "extends Node\nunescaped newline"}'
+        summary, result = cascade._parse_cloud_json(broken_json, "```gdscript\nextends Node\n```")
+        self.assertIn("malformed JSON", summary)
+        self.assertEqual(result.strip(), "extends Node")
+        self.assertTrue(cascade.is_suspicious_json_envelope('{"summary": "x", "result": "y"}', "test.gd"))
+        self.assertFalse(cascade.is_suspicious_json_envelope('{"summary": "x", "result": "y"}', "data.json"))
+
+    def test_safe_write_output_refuses_concurrent_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "test.gd"
+            initial = cascade.snapshot_file_state(target)
+            # Orchestrator writes the file while cascade is still running
+            target.write_text("# written by orchestrator\n", encoding="utf-8")
+            res = cascade.safe_write_output(target, "# stale cascade output\n", initial)
+            self.assertFalse(res["written"])
+            self.assertIn("conflict", res)
+            self.assertEqual(target.read_text(encoding="utf-8"), "# written by orchestrator\n")
+
+    def test_async_cascade_start_and_job_status(self) -> None:
+        import time as _time
+
+        def fake_call(model, messages):
+            if model["tier"] == "cloud":
+                return json.dumps({"summary": "async ok", "result": "FINAL_ASYNC_CODE"})
+            return "DRAFT_CODE"
+
+        with mock.patch.object(mcp_server, "_active_models", return_value=[LOCAL_A, LOCAL_B, CLOUD_1]):
+            with mock.patch.object(cascade, "call_model", side_effect=fake_call):
+                started = mcp_server.tool_cascade_start({"task": "Generate async module"})
+                self.assertTrue(started["ok"])
+                job_id = started["job_id"]
+                final_status = None
+                for _ in range(50):
+                    st = mcp_server.tool_cascade_job_status({"job_id": job_id})
+                    if st["status"] != "running":
+                        final_status = st
+                        break
+                    _time.sleep(0.02)
+
+        self.assertIsNotNone(final_status)
+        self.assertEqual(final_status["status"], "done")
+        self.assertEqual(final_status["result"]["subtasks"]["main"]["result"], "FINAL_ASYNC_CODE")
 
 
 if __name__ == "__main__":

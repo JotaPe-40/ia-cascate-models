@@ -9,22 +9,28 @@ description: >-
 # Global IA Cascade Orchestration Rule
 
 When the `ia-cascade` MCP server (`cascade_status`, `cascade_estimate`,
-`cascade_run`, `cascade_single`, `cascade_verify_loop`) is available:
+`cascade_run`, `cascade_start`, `cascade_job_status`, `cascade_single`,
+`cascade_verify_loop`) is available:
 
-1. **Check ROI before delegating (`cascade_estimate`):**
-   - Do trivial edits (5–15 lines in a single file) directly — delegating tiny
-     edits costs more tokens than doing them yourself.
-   - Delegate medium/large tasks, multi-file batches, test suites, boilerplate,
-     and bulk reviews when `worth_it` is `true`.
-2. **Never ping-pong intermediate drafts through your context:**
-   - Send **one** `cascade_run` call with `context_files` (disk paths, not
-     pasted file contents), optional `verify_command`, and optional `output_file`.
-   - Let the MCP run **Stage 1 (Local A batch) → Stage 2 (Local B single VRAM
-     swap) → Stage 2.5 (`verify_command`) → Stage 3 (Free Cloud Final Review)**
-     completely outside your context window.
-3. **Keep `max_tokens >= 256` on reasoning models** (Nemotron 3/3.5 emit
+1. **Check ROI and pick the right targets before delegating (`cascade_estimate`):**
+   - Do trivial edits (5–15 lines in a single file) directly.
+   - Best targets for the cascade: pure/isolated modules (`core/`, `gameplay/`,
+     utilities), unit tests for small classes, data JSON/YAML, boilerplate, and
+     multi-file batches.
+   - Avoid delegating integration tests tightly coupled to huge orchestrators
+     unless you pass their real API surface.
+2. **Avoid 3-minute MCP timeouts without skipping stages:**
+   - For medium/large tasks or batches on 4 GB VRAM GPUs, call **`cascade_start`**
+     (returns `job_id` immediately) and check with **`cascade_job_status`**
+     until `status == "done"` — all 3 stages run to completion with zero timeout.
+   - Use synchronous `cascade_run` only for short, fast tasks (< 90 s).
+3. **Never ping-pong intermediate drafts through your context:**
+   - Pass `context_files` (disk paths — large files are auto-summarized to API
+     signatures), optional `verify_command`, and optional `output_file` (safe
+     against concurrent overwrites and raw JSON envelopes).
+4. **Keep `max_tokens >= 256` on reasoning models** (Nemotron 3/3.5 emit
    reasoning tokens before final content).
-4. **Respect repository gates:**
+5. **Respect repository gates:**
    - Never send secrets or `.env` files to cloud models (use `local_only: true`
      for private/sensitive code).
    - Cascade pre-reviews optimize quality *before* — never instead of — any

@@ -17,6 +17,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +32,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cascade  # noqa: E402
 
 SERVER_NAME = "ia-cascade"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = "2.1.0"
+
+JOBS: dict[str, dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
 
 
 def log(msg: str) -> None:
@@ -95,11 +101,14 @@ def tool_cascade_estimate(args: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
-def tool_cascade_run(args: dict[str, Any]) -> dict[str, Any]:
+def _execute_cascade_job(args: dict[str, Any], on_stage=None) -> dict[str, Any]:
     models = _active_models(args.get("config"))
     subtasks = args.get("subtasks")
     if not subtasks:
         subtasks = [{"id": "main", "task": str(args["task"])}]
+
+    output_file = args.get("output_file")
+    initial_state = cascade.snapshot_file_state(output_file) if output_file else (False, 0)
 
     res = cascade.tiered_cascade_batch(
         subtasks=subtasks,
@@ -107,25 +116,106 @@ def tool_cascade_run(args: dict[str, Any]) -> dict[str, Any]:
         context_files=args.get("context_files") or [],
         verify_command=args.get("verify_command"),
         local_only=bool(args.get("local_only", False)),
+        on_stage=on_stage,
     )
 
-    output_file = args.get("output_file")
     if output_file and len(res["subtasks"]) == 1:
         only_item = next(iter(res["subtasks"].values()))
         if not only_item.get("error"):
-            out_path = Path(output_file)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(only_item["result"], encoding="utf-8")
+            write_res = cascade.safe_write_output(output_file, only_item["result"], initial_state)
+            if write_res.get("written"):
+                return {
+                    "ok": True,
+                    "written_to": write_res["written_to"],
+                    "summary": only_item["summary"],
+                    "stages": res["stages"],
+                    "verify": res["verify"],
+                    "history": only_item["history"],
+                }
             return {
-                "ok": True,
-                "written_to": str(out_path),
+                "ok": False,
+                "error": write_res.get("conflict") or write_res.get("error") or "Safe write aborted.",
                 "summary": only_item["summary"],
+                "result": only_item["result"],
                 "stages": res["stages"],
-                "verify": res["verify"],
                 "history": only_item["history"],
             }
 
     return {"ok": True, **res}
+
+
+def tool_cascade_run(args: dict[str, Any]) -> dict[str, Any]:
+    return _execute_cascade_job(args)
+
+
+def tool_cascade_start(args: dict[str, Any]) -> dict[str, Any]:
+    job_id = uuid.uuid4().hex[:10]
+    started = time.monotonic()
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "running",
+            "stage": "queued",
+            "started_at": started,
+            "result": None,
+            "error": None,
+        }
+
+    def _on_stage(stage_name: str) -> None:
+        with JOBS_LOCK:
+            if job_id in JOBS:
+                JOBS[job_id]["stage"] = stage_name
+
+    def _worker() -> None:
+        try:
+            res = _execute_cascade_job(args, on_stage=_on_stage)
+            with JOBS_LOCK:
+                JOBS[job_id]["status"] = "done" if res.get("ok") else "failed"
+                JOBS[job_id]["stage"] = "done"
+                JOBS[job_id]["elapsed_seconds"] = round(time.monotonic() - started, 2)
+                JOBS[job_id]["result"] = res
+        except Exception as exc:
+            with JOBS_LOCK:
+                JOBS[job_id]["status"] = "failed"
+                JOBS[job_id]["stage"] = "error"
+                JOBS[job_id]["elapsed_seconds"] = round(time.monotonic() - started, 2)
+                JOBS[job_id]["error"] = str(exc)
+
+    thread = threading.Thread(target=_worker, name=f"cascade-job-{job_id}", daemon=True)
+    thread.start()
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "status": "running",
+        "message": "Cascade started in background (no 3-minute MCP timeout). Poll with cascade_job_status.",
+    }
+
+
+def tool_cascade_job_status(args: dict[str, Any]) -> dict[str, Any]:
+    job_id = str(args["job_id"])
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            return {"ok": False, "error": f"Unknown job_id: {job_id}"}
+        status = job["status"]
+        stage = job["stage"]
+        elapsed = job.get("elapsed_seconds") if status != "running" else round(time.monotonic() - job["started_at"], 2)
+        result = job.get("result")
+        error = job.get("error")
+
+    payload: dict[str, Any] = {
+        "ok": True,
+        "job_id": job_id,
+        "status": status,
+        "stage": stage,
+        "elapsed_seconds": elapsed,
+    }
+    if status != "running":
+        if result is not None:
+            payload["result"] = result
+        if error is not None:
+            payload["error"] = error
+    return payload
 
 
 def tool_cascade_single(args: dict[str, Any]) -> dict[str, Any]:
@@ -256,6 +346,46 @@ TOOLS_SCHEMA = [
         },
     },
     {
+        "name": "cascade_start",
+        "description": (
+            "Start the full 3-stage cascade asynchronously in the background and return a job_id immediately. "
+            "Use this instead of cascade_run for medium/large tasks or batches on 4GB VRAM GPUs so all 3 stages "
+            "complete without hitting the 3-minute synchronous MCP client timeout."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "subtasks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "task": {"type": "string"},
+                            "context_files": {"type": "array", "items": {"type": "string"}},
+                        },
+                        "required": ["task"],
+                    },
+                },
+                "context_files": {"type": "array", "items": {"type": "string"}},
+                "verify_command": {"type": "string"},
+                "output_file": {"type": "string"},
+                "local_only": {"type": "boolean"},
+                "config": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "cascade_job_status",
+        "description": "Check the current stage and final result of a background job started with cascade_start.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}},
+            "required": ["job_id"],
+        },
+    },
+    {
         "name": "cascade_single",
         "description": "Run a single prompt on a specific cascade tier (local_a, local_b, cloud_fast, cloud_heavy).",
         "inputSchema": {
@@ -298,6 +428,8 @@ TOOL_HANDLERS = {
     "cascade_status": tool_cascade_status,
     "cascade_estimate": tool_cascade_estimate,
     "cascade_run": tool_cascade_run,
+    "cascade_start": tool_cascade_start,
+    "cascade_job_status": tool_cascade_job_status,
     "cascade_single": tool_cascade_single,
     "cascade_verify_loop": tool_cascade_verify_loop,
 }
