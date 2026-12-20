@@ -85,7 +85,7 @@ def _ram_gb() -> float:
     return 0.0
 
 
-def _vram_gb() -> float:
+def _vram_nvidia() -> float:
     if not shutil.which("nvidia-smi"):
         return 0.0
     try:
@@ -94,6 +94,66 @@ def _vram_gb() -> float:
         return max((int(x) for x in out.stdout.split() if x.strip().isdigit()), default=0) / 1024
     except Exception:
         return 0.0
+
+
+def _vram_amd_tool() -> float:
+    """AMD vendor tools: rocm-smi (ROCm) and amd-smi (newer driver), Linux and Windows."""
+    for tool, args, pattern in (
+        ("amd-smi", ["amd-smi", "list"], r'"?total_vram"?\s*[:\s]\s*"?([\d.]+)'),
+        ("rocm-smi", ["rocm-smi", "--showmeminfo", "vram"], r"(\d+)\s*(?:bytes|B)?\s*$"),
+    ):
+        if not shutil.which(tool):
+            continue
+        try:
+            out = subprocess.run(args + (["--json"] if tool == "amd-smi" else []),
+                                 capture_output=True, text=True, timeout=10)
+            text = out.stdout
+            if tool == "amd-smi":
+                sizes = [float(x) for x in re.findall(pattern, text, re.IGNORECASE)]
+                return max(sizes, default=0) / 1024 ** 3 if sizes else 0.0
+            sizes = [int(m.group(1)) for line in text.splitlines()
+                     if (m := re.search(pattern, line.strip())) and int(m.group(1)) > 1024 ** 3]
+            return max(sizes, default=0) / 1024 ** 3 if sizes else 0.0
+        except Exception:
+            continue
+    return 0.0
+
+
+def _vram_linux_sysfs() -> float:
+    """Linux DRM sysfs exposes total VRAM per GPU, for AMD and Intel discrete GPUs."""
+    sizes = []
+    for entry in sorted(Path("/sys/class/drm").glob("card[0-9]")):
+        try:
+            value = int((entry / "device" / "mem_info_vram_total").read_text().strip())
+            if value > 0:
+                sizes.append(value)
+        except Exception:
+            continue
+    return max(sizes, default=0) / 1024 ** 3 if sizes else 0.0
+
+
+def _vram_windows() -> float:
+    """Windows video memory through WMI, vendor independent."""
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-CimInstance Win32_VideoController | Measure-Object AdapterRAM -Maximum).Maximum"],
+            capture_output=True, text=True, timeout=20)
+        value = int(out.stdout.strip() or 0)
+        return value / 1024 ** 3 if value > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _vram_gb() -> float:
+    """Total GPU memory in GB, trying vendor tools first and falling back per platform."""
+    for probe in (_vram_nvidia, _vram_amd_tool, _vram_linux_sysfs):
+        value = probe()
+        if value > 0:
+            return value
+    if platform.system() == "Windows":
+        return _vram_windows()
+    return 0.0
 
 
 def usable_memory(ram_gb: float, vram_gb: float, apple_silicon: bool) -> float:
