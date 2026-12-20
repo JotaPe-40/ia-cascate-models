@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -88,6 +89,27 @@ class TestCascade(unittest.TestCase):
         n = []
         cascade.cascade("t", [A, B], 0, 2, call=lambda m, msg: n.append(1) or "another version")
         self.assertEqual(len(n), 3)  # do + 2 reviews
+
+
+class TestVram(unittest.TestCase):
+    def test_vram_falls_back_to_sysfs(self):
+        with unittest.mock.patch("sys.platform", "linux"), \
+             unittest.mock.patch.object(cascade, "_vram_nvidia", return_value=0.0), \
+             unittest.mock.patch.object(cascade, "_vram_amd_tool", return_value=0.0), \
+             unittest.mock.patch.object(cascade, "_vram_linux_sysfs", return_value=12.0):
+            self.assertEqual(cascade._vram_gb(), 12.0)
+
+    def test_vram_prefers_nvidia(self):
+        with unittest.mock.patch.object(cascade, "_vram_nvidia", return_value=16.0), \
+             unittest.mock.patch.object(cascade, "_vram_amd_tool", return_value=99.0):
+            self.assertEqual(cascade._vram_gb(), 16.0)
+
+    def test_vram_zero_without_gpu(self):
+        with unittest.mock.patch.object(cascade, "_vram_nvidia", return_value=0.0), \
+             unittest.mock.patch.object(cascade, "_vram_amd_tool", return_value=0.0), \
+             unittest.mock.patch.object(cascade, "_vram_linux_sysfs", return_value=0.0), \
+             unittest.mock.patch.object(cascade.platform, "system", return_value="Linux"):
+            self.assertEqual(cascade._vram_gb(), 0.0)
 
 
 class TestConfig(unittest.TestCase):
