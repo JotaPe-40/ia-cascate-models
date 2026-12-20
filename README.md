@@ -48,6 +48,9 @@ To use it as a skill, copy this folder into your agent's skills folder (in Claud
 | Ollama (local) | free, uses your own computer | none |
 | NVIDIA (build.nvidia.com) | free with limits | `NVIDIA_API_KEY` |
 | OpenRouter (`:free` models) | free, 20/min and 50/day without credits | `OPENROUTER_API_KEY` |
+| Groq (groq.com) | free with limits | `GROQ_API_KEY` |
+| Google AI Studio (aistudio.google.com) | free with limits | `GEMINI_API_KEY` |
+| Mistral (mistral.ai) | free tier with limits | `MISTRAL_API_KEY` |
 
 Free cloud tiers may store requests. For private code, use `--local-only`.
 

@@ -90,6 +90,20 @@ class TestCascade(unittest.TestCase):
         self.assertEqual(len(n), 3)  # do + 2 reviews
 
 
+class TestProviders(unittest.TestCase):
+    def test_free_providers_are_configured(self):
+        expected = {
+            "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", 30),
+            "google": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY", 15),
+            "mistral": ("https://api.mistral.ai/v1", "MISTRAL_API_KEY", 60),
+        }
+        for name, (base, key, per_minute) in expected.items():
+            provider = cascade.PROVIDERS[name]
+            self.assertEqual(provider["base"], base)
+            self.assertEqual(provider["key"], key)
+            self.assertEqual(provider["per_minute"], per_minute)
+
+
 class TestConfig(unittest.TestCase):
     def test_example_is_valid(self):
         cfg = cascade.load_config(cascade.EXAMPLE_CONFIG)

@@ -34,6 +34,9 @@ PROVIDERS = {
     "ollama": {"base": "http://localhost:11434/v1", "key": None, "per_minute": 0},
     "nvidia": {"base": "https://integrate.api.nvidia.com/v1", "key": "NVIDIA_API_KEY", "per_minute": 40},
     "openrouter": {"base": "https://openrouter.ai/api/v1", "key": "OPENROUTER_API_KEY", "per_minute": 20},
+    "groq": {"base": "https://api.groq.com/openai/v1", "key": "GROQ_API_KEY", "per_minute": 30},
+    "google": {"base": "https://generativelanguage.googleapis.com/v1beta/openai", "key": "GEMINI_API_KEY", "per_minute": 15},
+    "mistral": {"base": "https://api.mistral.ai/v1", "key": "MISTRAL_API_KEY", "per_minute": 60},
 }
 
 # ---------------------------------------------------------------- hardware
